@@ -1,89 +1,90 @@
-// news-image-20261205 — "Sum up 5 December's world news in one image"
+// main.ts — news-image-20261205 entry
 //
-// This entry is a single finished image: a newspaper front page called
-// "THE WORLD TODAY — SATURDAY, 5 DECEMBER 2026" that sums up the day's
-// world news in five stories. The artwork lives in entry.png next to this
-// file; this program's only job is to check that the image is a real PNG
-// and copy it, byte for byte, into the output directory make.fun expects.
+// Copies the newspaper front page image (entry.png, sitting next to this
+// file) into the grading output directory as entry.png, after checking that
+// it really is a PNG and warning when it breaks the competition's size
+// guidance (at most 1 MiB, at most 1024 x 1024 pixels).
 //
 // Run it with:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 //
-// Without MAKEFUN_OUTPUT_DIR it writes to /output instead.
-//
-// Node 22, standard library only — no dependencies to install.
+// With MAKEFUN_OUTPUT_DIR unset it writes to /output, which is where the
+// grader expects the finished image.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // The eight bytes every PNG file starts with.
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-// Soft limits from the bounty brief: keep the image at or under 1 MiB
-// and 1024 pixels on each side. Going over them only warns; the copy
-// still happens, because a warning should never lose the entry.
-const SIZE_LIMIT_BYTES = 1024 * 1024;
-const SIDE_LIMIT_PX = 1024;
+// Competition guidance for the finished image.
+const MAX_BYTES = 1024 * 1024; // 1 MiB
+const MAX_WIDTH = 1024;
+const MAX_HEIGHT = 1024;
 
-const IMAGE_NAME = "entry.png";
+// A PNG header needs the 8-byte magic plus the 25-byte IHDR chunk
+// (4 length + 4 type + 13 data + 4 CRC) before width/height can be read.
+const MIN_HEADER_BYTES = 8 + 25;
 
-// In a PNG the width sits at bytes 16-19 and the height at bytes 20-23,
-// right after the 8-byte signature and the IHDR chunk header.
-function readPngSize(bytes: Buffer): { width: number; height: number } | null {
-  if (bytes.length < 24) return null;
-  return {
-    width: bytes.readUInt32BE(16),
-    height: bytes.readUInt32BE(20),
-  };
-}
+// Where the source image lives: beside this file, whatever the working
+// directory happens to be when the grader runs it.
+const here = dirname(fileURLToPath(import.meta.url));
+const sourcePath = resolve(here, "entry.png");
 
-function die(message: string): never {
+// The grader mounts its output at /output; MAKEFUN_OUTPUT_DIR lets the
+// same program be run locally into any folder instead.
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR
+  ? resolve(process.env.MAKEFUN_OUTPUT_DIR)
+  : "/output";
+const targetPath = join(outputDir, "entry.png");
+
+function fail(message: string): never {
   console.error(`error: ${message}`);
   process.exit(1);
 }
 
 function main(): void {
-  const folder = dirname(fileURLToPath(import.meta.url));
-  const sourcePath = join(folder, IMAGE_NAME);
-
   if (!existsSync(sourcePath)) {
-    die(`missing ${IMAGE_NAME} — it must sit next to main.ts`);
+    fail(`source image not found: ${sourcePath}`);
   }
 
   const bytes = readFileSync(sourcePath);
 
-  if (
-    bytes.length < PNG_MAGIC.length ||
-    !bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)
-  ) {
-    die(`${IMAGE_NAME} does not start with the PNG magic bytes — not a PNG file`);
-  }
-
-  if (bytes.length > SIZE_LIMIT_BYTES) {
+  if (bytes.length < MIN_HEADER_BYTES) {
     console.error(
-      `warning: ${IMAGE_NAME} is ${bytes.length} bytes, over the 1 MiB guideline`,
+      `warning: ${sourcePath} is only ${bytes.length} bytes, too short to hold a PNG header`,
     );
   }
 
-  const size = readPngSize(bytes);
-  if (size === null) {
+  if (!bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+    fail(`${sourcePath} does not start with the PNG magic bytes`);
+  }
+
+  // Width and height live in the IHDR chunk: bytes 16..19 and 20..23,
+  // stored big-endian. Only read them when the header is long enough.
+  if (bytes.length >= MIN_HEADER_BYTES) {
+    const width = bytes.readUInt32BE(16);
+    const height = bytes.readUInt32BE(20);
+
+    if (width > MAX_WIDTH || height > MAX_HEIGHT) {
+      console.error(
+        `warning: image is ${width}x${height}, larger than the ${MAX_WIDTH}x${MAX_HEIGHT} limit the grader expects — it may be rejected`,
+      );
+    }
+  }
+
+  const size = statSync(sourcePath).size;
+  if (size > MAX_BYTES) {
     console.error(
-      `warning: ${IMAGE_NAME} is too short to hold a PNG header — dimensions unknown`,
-    );
-  } else if (size.width > SIDE_LIMIT_PX || size.height > SIDE_LIMIT_PX) {
-    console.error(
-      `warning: image is ${size.width}x${size.height}, over the ${SIDE_LIMIT_PX}x${SIDE_LIMIT_PX} guideline`,
+      `warning: image is ${size} bytes, over the ${MAX_BYTES}-byte guidance`,
     );
   }
 
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-  mkdirSync(outDir, { recursive: true });
+  mkdirSync(outputDir, { recursive: true });
+  copyFileSync(sourcePath, targetPath);
 
-  const targetPath = join(outDir, IMAGE_NAME);
-  writeFileSync(targetPath, bytes);
-
-  console.log(`wrote ${targetPath} (${bytes.length} bytes)`);
+  console.log(`wrote ${targetPath} (${size} bytes)`);
 }
 
 main();
